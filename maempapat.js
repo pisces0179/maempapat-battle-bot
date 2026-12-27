@@ -8,6 +8,13 @@
 //    target; direct guns lead moving targets by shell flight time
 //  - range-band kiting per kind, artillery dodge, low-hp retreat, endgame
 //    score awareness (hold when ahead, push when behind)
+// v2 (2026-12-27, critical fixes measured locally 75.5% vs 64.5% over 200
+// house-bot games): MBT physically contests the centre objective instead of
+// holding at gun range outside it, scout takes the NEAREST flank (objective
+// order is random), drone orbits wider (it cannot capture in s3), focus fire
+// deprioritises drones and the MBT never wastes shells on them (antiAir
+// false), direct guns check the friendly firing lane, missile carrier
+// resupplies at spawn when its 6 rounds are spent.
 
 const FP = 65536;
 const FULL = 4096;
@@ -107,7 +114,7 @@ function steerOrder(u, spec, wantAngle, throttleFrac) {
   return { steer, throttle };
 }
 
-const KIND_VALUE = { missile: 5, artillery: 5, mbt: 4, drone: 3, apc: 3, engineer: 2, scout: 2 };
+const KIND_VALUE = { missile: 5, artillery: 5, mbt: 4, drone: 0, apc: 4, engineer: 2, scout: 3 };
 const RANGE_BAND = { mbt: [13, 24], scout: [9, 15], missile: [17, 34], apc: [8, 12], engineer: [5, 8], artillery: [20, 50], drone: [16, 30] };
 
 globalThis.controller = {
@@ -125,7 +132,7 @@ globalThis.controller = {
     memory = new Map(); unitState = new Map(); lastSay = -999;
     spawnOwn = map.spawns[side]; spawnEnemy = map.spawns[1 - side];
     fields = (h.objectives || []).map(o => { const [tx, ty] = tileAt(o.x, o.y); return flowField(tx, ty); });
-    fieldEnemySpawn = flowField(spawnEnemy[0], spawnEnemy[1]);
+    fieldEnemySpawn = flowField(spawnEnemy[0], spawnEnemy[1]); fieldOwnSpawn = flowField(spawnOwn[0], spawnOwn[1]);
   },
 
   tick(o) {
@@ -163,7 +170,8 @@ globalThis.controller = {
       .sort((a, b) => b.weight - a.weight);
     const contested = objs.filter(ob => !(ob.owner === side && ob.state === "held"));
     const mainObj = contested[0] || objs[0] || null;
-    const flankObj = contested.find(ob => ob !== mainObj) || mainObj;
+    const flankCands = objs.filter(ob => ob !== mainObj);
+    const flankObj = flankCands.sort((a,b)=>dist(spawnOwn[0]*FP,spawnOwn[1]*FP,a.x,a.y)-dist(spawnOwn[0]*FP,spawnOwn[1]*FP,b.x,b.y))[0] || mainObj;
 
     const orders = [];
     for (const u of alive) {
@@ -187,6 +195,10 @@ globalThis.controller = {
         wantAngle = (angleTo(u.x, u.y, dodge.x, dodge.y) + 1024 * st.rev) & (FULL - 1);
       } else if (tick <= st.blockedUntil && u.kind !== "drone") {
         order.throttle = -FP; order.steer = FP * st.rev;
+      } else if (u.kind === "missile" && (u.ammo === 0 || (st.resupply && u.ammo < 4))) {
+        st.resupply = u.ammo < 4;
+        wantAngle = followField(u, fieldOwnSpawn, 2.5);
+        if (wantAngle === null) arrived = true;
       } else if (retreating) {
         wantAngle = angleTo(u.x, u.y, spawnOwn[0] * FP, spawnOwn[1] * FP);
         for (const off of [0, 341, -341, 683, -683, 1024, -1024]) {
@@ -199,19 +211,23 @@ globalThis.controller = {
         throttleFrac = 0.9;
       } else if (focus && (nearD < band[1] + 14) && !(late && scoreDiff > 0)) {
         // engage: close to the far edge of our band, then hold and shoot
-        if (nearD > band[1]) {
+        const myObj = u.kind === "scout" ? flankObj : mainObj;
+        const objD = myObj ? dist(u.x, u.y, myObj.x, myObj.y) / FP : 99;
+        if ((u.kind === "mbt" || u.kind === "scout") && myObj && objD > 3.2) {
+          wantAngle = followField(u, fields[myObj.i], 2.2);
+          if (wantAngle === null) arrived = true;
+        } else if (nearD > band[1]) {
           wantAngle = u.kind === "drone"
             ? angleTo(u.x, u.y, focus.x, focus.y)
             : followField(u, fields[mainObj ? mainObj.i : 0] || fieldEnemySpawn, 3) ?? angleTo(u.x, u.y, focus.x, focus.y);
-          // if the field leads away from the fight, just drive at the focus
           if (wantAngle !== null && Math.abs(angDiff(wantAngle, angleTo(u.x, u.y, focus.x, focus.y))) > 1200)
             wantAngle = angleTo(u.x, u.y, focus.x, focus.y);
-        } else arrived = true; // in band: hold position, shoot
+        } else arrived = true;
       } else {
         // no fight in reach: take objectives by role
         let field = null, arrive = 2.2;
         if (u.kind === "scout") field = flankObj ? fields[flankObj.i] : fieldEnemySpawn;
-        else if (u.kind === "drone") { field = mainObj ? fields[mainObj.i] : fieldEnemySpawn; arrive = 6; }
+        else if (u.kind === "drone") { field = mainObj ? fields[mainObj.i] : fieldEnemySpawn; arrive = 12; }
         else field = mainObj ? fields[mainObj.i] : fieldEnemySpawn;
         if (u.kind === "drone") {
           const goal = mainObj || { x: spawnEnemy[0] * FP, y: spawnEnemy[1] * FP };
@@ -244,7 +260,8 @@ globalThis.controller = {
       }
 
       // --- weapons ---
-      const target = focus && dist(u.x, u.y, focus.x, focus.y) / FP <= (spec.gun ? spec.gun.maxRange / FP + 6 : 0) ? focus : near;
+      let target = focus && dist(u.x, u.y, focus.x, focus.y) / FP <= (spec.gun ? spec.gun.maxRange / FP + 6 : 0) ? focus : near;
+      if (target && target.kind === "drone" && spec.gun && spec.gun.antiAir === false) target = (near && near.kind !== "drone") ? near : null;
       if (target && spec.gun && spec.gun.mode !== "none") {
         const dTiles = dist(u.x, u.y, target.x, target.y) / FP;
         const seenNow = seen.has(target.id);
@@ -264,7 +281,13 @@ globalThis.controller = {
           const aimY = Math.round(target.y + (target.vy || 0) * flight);
           order.aimAt = [aimX, aimY];
           const aimed = Math.abs(angDiff(u.turret, angleTo(u.x, u.y, aimX, aimY))) <= spec.gun.aimTolerance;
-          if (seenNow && u.reload === 0 && aimed && dTiles <= spec.gun.maxRange / FP && (u.ammo === -1 || u.ammo > 0))
+          let laneClear = true;
+          for (const v of alive) { if (v.id === u.id || v.kind === "drone") continue;
+            const vx = aimX - u.x, vy = aimY - u.y, wx = v.x - u.x, wy = v.y - u.y;
+            const len2 = vx*vx + vy*vy; if (!len2) continue;
+            const t = (wx*vx + wy*vy) / len2;
+            if (t > 0.05 && t < 0.95) { const px = u.x + vx*t, py = u.y + vy*t; if (dist(v.x, v.y, px, py) / FP < 1.1) { laneClear = false; break; } } }
+          if (seenNow && u.reload === 0 && aimed && laneClear && dTiles <= spec.gun.maxRange / FP && (u.ammo === -1 || u.ammo > 0))
             order.fire = true;
           // scout gun rides the hull: face the target while in band
           if (u.kind === "scout" && arrived && o.canMove) {

@@ -27,6 +27,13 @@ Draft (12 pts): **MBT + missile carrier + drone + scout** — combined arms.
 - **Range bands.** Each kind fights from its band (MBT 13–24 tiles, missile 17–34, scout
   9–15) and backs off when crowded; the drone orbits the main objective spotting for the
   missile carrier's data link.
+- **Objective presence (v2).** The MBT physically sits inside the centre objective radius
+  to contest it instead of holding at gun range outside it, and the scout takes the
+  *nearest* flank (objective list order is random, so v1 sometimes sent it across the
+  map). The drone orbits wider since it cannot capture in Season 3. Focus fire
+  deprioritises drones, the MBT never wastes its 18 shells on them (`antiAir: false`),
+  direct guns check the friendly firing lane before shooting, and the missile carrier
+  returns to spawn to resupply when its 6 rounds are spent.
 - **Survival.** Units dodge incoming artillery warnings, retreat toward spawn under 28% HP,
   reverse out when blocked, and keep separation so hulls don't deadlock.
 - **Score awareness.** Late in the game with a lead, the squad holds objectives instead of
@@ -34,17 +41,18 @@ Draft (12 pts): **MBT + missile carrier + drone + scout** — combined arms.
 
 ## Local test results (Season 3 rules, official SDK harness)
 
-`node local-test.mjs maempapat.js --seeds 10 --vs brawler,holder,hunter,random`
-(80 games, both sides of every seed):
+`node local-test.mjs maempapat.js --seeds 25 --vs brawler,holder,hunter,random`
+(200 games, both sides of every seed), v2:
 
 | opponent | W–L |
 |---|---|
-| brawler | 13–7 |
-| holder | 11–9 |
-| hunter | 6–14 |
-| random | 19–1 |
+| brawler | 38–12 |
+| holder | 35–15 |
+| hunter | 31–19 |
+| random | 47–3 |
 
-61% overall, damage dealt/taken 410/253 per game, ~3 refused orders per game.
+75.5% overall (v1 scored 64.5% on the same seeds), damage dealt/taken 417/241
+per game, ~3 refused orders per game.
 For comparison the unmodified starter scores 37.5% in the same harness.
 Upload smoke test (nature/city/bridge): passed, 0 failures, 0 timeouts.
 
